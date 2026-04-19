@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: salon
+          POSTGRES_PASSWORD: salon
+          POSTGRES_DB: salon_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://salon:salon@localhost:5432/salon_ci?schema=public
+      JWT_ACCESS_SECRET: ci-access-secret-minimum-32-characters-long
+      JWT_REFRESH_SECRET: ci-refresh-secret-minimum-32-characters-long
+      RUN_DB_INTEGRATION: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install
+        run: pnpm install
+
+      - name: Audit dependencies (high or critical)
+        run: pnpm audit --audit-level=high
+
+      - name: Prisma migrate
+        run: pnpm exec prisma migrate deploy --schema prisma/schema.prisma
+
+      - name: Build packages
+        run: pnpm --filter @beauty-salon/types build && pnpm --filter @beauty-salon/utils build
+
+      - name: Build backend
+        run: pnpm --filter @beauty-salon/backend run build
+
+      - name: Test backend
+        run: pnpm --filter @beauty-salon/backend run test
+
+      - name: Build frontend
+        run: pnpm --filter @beauty-salon/frontend run build

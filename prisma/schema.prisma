@@ -1,0 +1,651 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  STAFF
+  CUSTOMER
+}
+
+enum AppointmentStatus {
+  PENDING
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+}
+
+enum OrderType {
+  POS
+  ONLINE
+}
+
+enum OrderStatus {
+  PENDING
+  AWAITING_PAYMENT
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  ONLINE
+  STRIPE
+  YOOMONEY
+  BANK_TRANSFER
+}
+
+enum PaymentStatus {
+  PENDING
+  PARTIALLY_PAID
+  COMPLETED
+  FAILED
+  REFUNDED
+  REVERSED
+}
+
+enum SubscriptionPlan {
+  BASIC
+  PRO
+  ENTERPRISE
+}
+
+enum SubscriptionBillingStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  TRIALING
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum TaxMode {
+  NONE
+  FLAT
+  PERCENT
+}
+
+enum ReminderKind {
+  REMINDER_24H
+  REMINDER_2H
+  BOOKING_CONFIRMED
+}
+
+enum MessageSenderType {
+  CUSTOMER
+  STAFF
+  SYSTEM
+}
+
+enum WaitlistStatus {
+  WAITING
+  NOTIFIED
+  CANCELLED
+}
+
+enum ModerationStatus {
+  OPEN
+  RESOLVED
+}
+
+model Tenant {
+  id                       String               @id @default(cuid())
+  name                     String
+  slug                     String               @unique
+  subscriptionPlan         SubscriptionPlan     @default(BASIC)
+  status                   TenantStatus         @default(ACTIVE)
+  bankTransferInstructions Json?
+  notificationDefaults     Json?
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  users                User[]
+  staff                Staff[]
+  customers            Customer[]
+  services             Service[]
+  appointments         Appointment[]
+  products             Product[]
+  orders               Order[]
+  subscriptions        Subscription[]
+  paymentMethodConfigs PaymentMethodConfig[]
+  taxSettings          TenantTaxSettings?
+  referralCodes        ReferralCode[]
+  conversations        Conversation[]
+  waitlist             AppointmentWaitlist[]
+  auditLogs            AuditLog[]
+  impersonations       ImpersonationToken[]
+  planOverride         TenantPlanOverride?
+  revenueAllocations   RevenueAllocation[]
+}
+
+/// Catalog of SaaS tiers (platform-owner configurable).
+model PlatformPlan {
+  id                       String           @id @default(cuid())
+  planKey                  SubscriptionPlan @unique
+  name                     String
+  monthlyPrice             Decimal          @db.Decimal(12, 2)
+  maxStaff                 Int
+  maxBookingsPerMonth      Int
+  platformCommissionPercent Decimal         @db.Decimal(5, 2)
+  features                 Json?
+  active                   Boolean          @default(true)
+  sortOrder                Int              @default(0)
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+}
+
+/// Optional per-tenant overrides for limits and commission (platform-controlled).
+model TenantPlanOverride {
+  id                          String    @id @default(cuid())
+  tenantId                    String    @unique
+  platformCommissionPercent Decimal?  @db.Decimal(5, 2)
+  maxStaff                    Int?
+  maxBookingsPerMonth         Int?
+  monthlyPriceOverride        Decimal?  @db.Decimal(12, 2)
+  featuresOverride            Json?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+/// Ledger row when a payment settles: salon vs platform revenue split.
+model RevenueAllocation {
+  id                 String   @id @default(cuid())
+  tenantId           String
+  orderId            String
+  paymentId          String   @unique
+  grossAmount        Decimal  @db.Decimal(12, 2)
+  taxAmount          Decimal? @db.Decimal(12, 2)
+  platformCut        Decimal  @db.Decimal(12, 2)
+  paymentMethodFee   Decimal  @default(0) @db.Decimal(12, 2)
+  netSalonRevenue    Decimal  @db.Decimal(12, 2)
+  platformRevenue    Decimal  @db.Decimal(12, 2)
+  createdAt          DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  order  Order  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt])
+  @@index([orderId])
+}
+
+/// Global default payment-method fees (merged before tenant PaymentMethodConfig).
+model GlobalPaymentMethodDefault {
+  id              String        @id @default(cuid())
+  method          PaymentMethod @unique
+  percentageFee   Decimal       @default(0) @db.Decimal(5, 2)
+  fixedFee        Decimal       @default(0) @db.Decimal(12, 2)
+  updatedAt       DateTime      @updatedAt
+}
+
+model User {
+  id                       String          @id @default(cuid())
+  email                    String
+  passwordHash             String
+  role                     UserRole
+  tenantId                 String
+  refreshTokenHash         String?
+  tokenVersion             Int             @default(0)
+  preferredPaymentMethod   PaymentMethod?
+  createdAt                DateTime        @default(now())
+  updatedAt                DateTime        @updatedAt
+
+  tenant              Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  staff               Staff?
+  customer            Customer?
+  notificationPrefs   UserNotificationPreference?
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+}
+
+model Staff {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  tenantId        String
+  specialization  String?
+  workingHours    Json?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant         Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  appointments   Appointment[]
+  commissionRules StaffCommissionRule[]
+  commissions     StaffCommissionLedger[]
+  conversations   Conversation[]
+  waitlistEntries   AppointmentWaitlist[]
+
+  @@index([tenantId])
+}
+
+model Customer {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  tenantId     String
+  phone        String?
+  notes        String?
+  preferences  Json?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant          Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  appointments    Appointment[]
+  orders          Order[]
+  loyaltyAccount  LoyaltyAccount?
+  membership      Membership?
+  waitlistEntries AppointmentWaitlist[]
+  conversations   Conversation[]
+  referralCodes   ReferralCode[]    @relation("ReferrerCustomer")
+
+  @@index([tenantId])
+}
+
+model Service {
+  id               String   @id @default(cuid())
+  tenantId         String
+  name             String
+  durationMinutes  Int
+  price            Decimal  @db.Decimal(12, 2)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  tenant          Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  appointments    Appointment[]
+  commissionRules StaffCommissionRule[]
+  waitlist        AppointmentWaitlist[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+model Appointment {
+  id          String              @id @default(cuid())
+  tenantId    String
+  customerId  String
+  staffId     String
+  serviceId   String
+  startTime   DateTime
+  endTime     DateTime
+  status      AppointmentStatus   @default(PENDING)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  customer  Customer  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  staff     Staff     @relation(fields: [staffId], references: [id], onDelete: Restrict)
+  service   Service   @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  reminders ReminderSent[]
+  commission StaffCommissionLedger?
+
+  @@index([tenantId, staffId, startTime])
+  @@index([tenantId, startTime])
+  @@index([staffId, startTime, endTime])
+}
+
+model Product {
+  id                 String   @id @default(cuid())
+  tenantId           String
+  name               String
+  price              Decimal  @db.Decimal(12, 2)
+  cost               Decimal? @db.Decimal(12, 2)
+  stock              Int      @default(0)
+  lowStockThreshold  Int?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  orderItems  OrderItem[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+model Order {
+  id                 String      @id @default(cuid())
+  tenantId           String
+  customerId         String?
+  subtotalAmount     Decimal?    @db.Decimal(12, 2)
+  taxAmount          Decimal?    @db.Decimal(12, 2)
+  platformFeeAmount  Decimal?    @db.Decimal(12, 2)
+  totalAmount        Decimal     @db.Decimal(12, 2)
+  type               OrderType
+  status             OrderStatus @default(PENDING)
+  failureReason      String?
+  paymentExpiresAt   DateTime?
+  idempotencyKey     String?     @unique
+  referralCode       String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  tenant    Tenant      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  customer  Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items     OrderItem[]
+  payments  Payment[]
+  revenueAllocations RevenueAllocation[]
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+  @@index([tenantId, status, createdAt])
+  @@index([paymentExpiresAt])
+}
+
+model OrderItem {
+  id         String   @id @default(cuid())
+  orderId    String
+  productId  String
+  quantity   Int
+  unitPrice  Decimal  @db.Decimal(12, 2)
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+}
+
+model Payment {
+  id                     String         @id @default(cuid())
+  orderId                String
+  amount                 Decimal        @db.Decimal(12, 2)
+  feeAmount              Decimal?       @db.Decimal(12, 2)
+  method                 PaymentMethod
+  status                 PaymentStatus  @default(PENDING)
+  stripePaymentIntentId  String?        @unique
+  stripeChargeId         String?
+  externalPaymentId      String?
+  bankTransferReference  String?        @unique
+  metadata               Json?
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  revenueAllocation RevenueAllocation?
+
+  @@index([orderId])
+  @@index([stripePaymentIntentId])
+  @@index([externalPaymentId])
+}
+
+model PaymentMethodConfig {
+  id              String        @id @default(cuid())
+  tenantId        String
+  method          PaymentMethod
+  percentageFee   Decimal       @default(0) @db.Decimal(5, 2)
+  fixedFee        Decimal       @default(0) @db.Decimal(12, 2)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, method])
+  @@index([tenantId])
+}
+
+model ProcessedWebhook {
+  id         String   @id
+  receivedAt DateTime @default(now())
+
+  @@index([receivedAt])
+}
+
+model StripeEvent {
+  id          String   @id
+  receivedAt  DateTime @default(now())
+  payloadHash String?
+
+  @@index([receivedAt])
+}
+
+model Subscription {
+  id                   String                      @id @default(cuid())
+  tenantId             String                      @unique
+  plan                 SubscriptionPlan
+  status               SubscriptionBillingStatus   @default(ACTIVE)
+  currentPeriodEnd     DateTime?
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+}
+
+model UserNotificationPreference {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  channels  Json?
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TenantTaxSettings {
+  id          String   @id @default(cuid())
+  tenantId    String   @unique
+  mode        TaxMode  @default(NONE)
+  label       String?
+  ratePercent Decimal? @db.Decimal(5, 2)
+  flatAmount  Decimal? @db.Decimal(12, 2)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model ReminderSent {
+  id            String       @id @default(cuid())
+  appointmentId String
+  kind          ReminderKind
+  createdAt     DateTime     @default(now())
+
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@unique([appointmentId, kind])
+  @@index([appointmentId])
+}
+
+model LoyaltyAccount {
+  id         String   @id @default(cuid())
+  customerId String   @unique
+  points     Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  customer     Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  transactions LoyaltyTransaction[]
+}
+
+model LoyaltyTransaction {
+  id            String   @id @default(cuid())
+  accountId     String
+  delta         Int
+  reason        String
+  appointmentId String?
+  createdAt     DateTime @default(now())
+
+  account LoyaltyAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+}
+
+model Membership {
+  id         String    @id @default(cuid())
+  customerId String    @unique
+  tier       String
+  expiresAt  DateTime?
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+}
+
+model ReferralCode {
+  id                   String  @id @default(cuid())
+  tenantId             String
+  code                 String
+  referrerCustomerId   String?
+  uses                 Int     @default(0)
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  referrer Customer? @relation("ReferrerCustomer", fields: [referrerCustomerId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+model StaffCommissionRule {
+  id               String   @id @default(cuid())
+  staffId          String
+  serviceId        String?
+  percentOfService Decimal? @db.Decimal(5, 2)
+  fixedAmount      Decimal? @db.Decimal(12, 2)
+
+  staff   Staff    @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  service Service? @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([staffId])
+}
+
+model StaffCommissionLedger {
+  id            String   @id @default(cuid())
+  staffId       String
+  appointmentId String   @unique
+  amount        Decimal  @db.Decimal(12, 2)
+  createdAt     DateTime @default(now())
+
+  staff       Staff       @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+
+  @@index([staffId])
+}
+
+model PlatformOperator {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  passwordHash   String
+  tokenVersion   Int      @default(0)
+  createdAt      DateTime @default(now())
+  impersonations ImpersonationToken[]
+}
+
+model ImpersonationToken {
+  id                   String   @id @default(cuid())
+  jti                  String   @unique
+  platformOperatorId   String
+  tenantId             String
+  targetUserId         String
+  expiresAt            DateTime
+  createdAt            DateTime @default(now())
+
+  platformOperator PlatformOperator @relation(fields: [platformOperatorId], references: [id], onDelete: Cascade)
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorType  String
+  actorId    String
+  tenantId   String?
+  action     String
+  entityType String
+  entityId   String?
+  diffJson   Json?
+  createdAt  DateTime @default(now())
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([entityType, entityId])
+}
+
+model Conversation {
+  id         String   @id @default(cuid())
+  tenantId   String
+  customerId String
+  staffId    String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  staff    Staff?    @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  messages Message[]
+
+  @@unique([tenantId, customerId])
+  @@index([tenantId])
+}
+
+model Message {
+  id             String            @id @default(cuid())
+  conversationId String
+  body           String
+  senderType     MessageSenderType
+  senderUserId   String?
+  readAt         DateTime?
+  createdAt      DateTime          @default(now())
+
+  conversation Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  flags        ModerationFlag[]
+
+  @@index([conversationId, createdAt])
+}
+
+model ModerationFlag {
+  id        String           @id @default(cuid())
+  messageId String
+  reason    String
+  status    ModerationStatus @default(OPEN)
+  createdAt DateTime         @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+}
+
+model AppointmentWaitlist {
+  id                   String         @id @default(cuid())
+  tenantId             String
+  customerId           String
+  serviceId            String
+  staffId              String?
+  preferredWindowStart DateTime
+  preferredWindowEnd   DateTime
+  status               WaitlistStatus @default(WAITING)
+  createdAt            DateTime       @default(now())
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  service  Service  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  staff    Staff?   @relation(fields: [staffId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status])
+  @@index([serviceId])
+}
+
+/// Offline ML model registry (stub — training runs outside the API hot path).
+model MLModelRegistry {
+  id          String   @id @default(cuid())
+  name        String
+  version     Int      @default(1)
+  artifactUri String?
+  notes       String?
+  createdAt   DateTime @default(now())
+
+  @@unique([name, version])
+}
+
+model MLTrainingJob {
+  id         String    @id @default(cuid())
+  modelName  String
+  status     String    @default("PENDING")
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  error      String?
+}

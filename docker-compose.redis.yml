@@ -1,0 +1,19 @@
+# Optional: docker compose -f docker-compose.yml -f docker-compose.redis.yml up
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+
+  api:
+    environment:
+      REDIS_URL: redis://redis:6379
+
+  web:
+    depends_on:
+      - redis
+
+volumes:
+  redisdata:
